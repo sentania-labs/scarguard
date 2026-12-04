@@ -399,8 +399,9 @@ Tag push (release.yml)
   └── Post-release (ubuntu-latest):
       ├── Publish release-digests.json artifact
       ├── Append benchmarks to BENCHMARKS.md (auto-PR)
-      ├── Create GitHub Release via sentania-labs/.github tag-to-release (attaches release-digests.json)
-      └── Promote :latest tags only when the tag is the highest stable version
+      ├── Create GitHub Release via sentania-labs/.github tag-to-release (attaches release-digests.json),
+      │   then replace its notes with the image table, upgrade steps, and benchmarks
+      └── Promote :latest tags
 
 cleanup.yml
   └── Retired: PR-visible hosted-only skipped job; no schedule,

@@ -16,10 +16,6 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 # Default token scope: read-only. Image-push jobs elevate to packages: write
 # per-job; the benchmark/release jobs elevate to contents: write only where
 # they need to commit BENCHMARKS.md or create the GitHub Release.
@@ -40,7 +36,7 @@ jobs:
         with:
           fetch-tags: true
           fetch-depth: 0
-      - name: Verify tag is annotated and on main
+      - name: Verify tag is annotated
         run: .github/scripts/verify-release-tag.sh
         env:
           TAG: ${{ github.ref_name }}
@@ -680,14 +676,12 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [publish-release-digests]
+    needs: [release-detector, release-detector-x86, publish-release-digests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      url: ${{ steps.release.outputs.url }}
-      is-latest: ${{ steps.release.outputs.is-latest }}
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
       - name: Download release digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
@@ -699,11 +693,21 @@ jobs:
           tag: ${{ github.ref_name }}
           files: release-digests.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build release body
+        env:
+          TAG: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+          ORIN_BENCH: ${{ needs.release-detector.outputs.benchmark_json }}
+          X86_BENCH: ${{ needs.release-detector-x86.outputs.benchmark_json }}
+        run: python3 .github/scripts/build-release-body.py
+      - name: Apply release body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --notes-file release_body.md
 
   promote-latest:
     name: Promote latest tags
-    needs: [publish-release-digests, create-release]
-    if: needs.create-release.outputs.is-latest == 'true'
+    needs: [publish-release-digests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

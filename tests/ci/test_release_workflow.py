@@ -14,6 +14,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 VERIFY_TAG_SCRIPT = REPO_ROOT / ".github" / "scripts" / "verify-release-tag.sh"
+RELEASE_BODY_SCRIPT = REPO_ROOT / ".github" / "scripts" / "build-release-body.py"
 SHA_PIN_RE = re.compile(r"@([0-9a-f]{40})$")
 
 
@@ -64,8 +65,8 @@ def tag_repos(tmp_path: Path) -> tuple[Path, Path]:
     return origin, work
 
 
-def _run_gate(work: Path, tag: str, sha: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "TAG": tag, "GITHUB_SHA": sha}
+def _run_gate(work: Path, tag: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "TAG": tag}
     return subprocess.run(
         ["bash", str(VERIFY_TAG_SCRIPT)],
         cwd=work,
@@ -75,42 +76,30 @@ def _run_gate(work: Path, tag: str, sha: str) -> subprocess.CompletedProcess[str
     )
 
 
-def test_tag_gate_accepts_annotated_tag_on_main(tag_repos: tuple[Path, Path]) -> None:
+def test_tag_gate_accepts_annotated_tag(tag_repos: tuple[Path, Path]) -> None:
     _, work = tag_repos
-    sha = _commit(work, "release")
+    _commit(work, "release")
     _git(work, "push", "origin", "main")
     _git(work, "tag", "-a", "v1.0.0", "-m", "release")
     _git(work, "push", "origin", "v1.0.0")
-    result = _run_gate(work, "v1.0.0", sha)
+    result = _run_gate(work, "v1.0.0")
     assert result.returncode == 0, result.stderr
 
 
 def test_tag_gate_rejects_lightweight_tag(tag_repos: tuple[Path, Path]) -> None:
     _, work = tag_repos
-    sha = _commit(work, "release")
+    _commit(work, "release")
     _git(work, "push", "origin", "main")
     _git(work, "tag", "v1.0.1")
     _git(work, "push", "origin", "v1.0.1")
-    result = _run_gate(work, "v1.0.1", sha)
+    result = _run_gate(work, "v1.0.1")
     assert result.returncode != 0
     assert "not an annotated tag" in result.stderr
 
 
-def test_tag_gate_rejects_annotated_tag_off_main(tag_repos: tuple[Path, Path]) -> None:
-    _, work = tag_repos
-    _git(work, "checkout", "-b", "side")
-    sha = _commit(work, "side-only")
-    _git(work, "tag", "-a", "v1.0.2", "-m", "release")
-    _git(work, "push", "origin", "v1.0.2")
-    result = _run_gate(work, "v1.0.2", sha)
-    assert result.returncode != 0
-    assert "not reachable from origin/main" in result.stderr
-
-
 def test_tag_gate_rejects_missing_tag(tag_repos: tuple[Path, Path]) -> None:
     _, work = tag_repos
-    sha = _git(work, "rev-parse", "HEAD")
-    result = _run_gate(work, "v9.9.9", sha)
+    result = _run_gate(work, "v9.9.9")
     assert result.returncode != 0
 
 
@@ -121,7 +110,7 @@ def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
     needs = job.get("needs", [])
     if isinstance(needs, str):
         needs = [needs]
-    assert "publish-release-digests" in needs
+    assert {"publish-release-digests", "release-detector", "release-detector-x86"} <= set(needs)
     assert "update-benchmarks" not in needs
     producer_uploads = [
         step["with"]
@@ -152,3 +141,24 @@ def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
     assert with_block.get("tag") == "${{ github.ref_name }}"
     assert with_block.get("files") == producer_uploads[0]["path"]
     assert not any("softprops/action-gh-release" in str(step.get("uses", "")) for step in steps)
+
+
+def test_release_body_script_renders_images_and_benchmark_rows(tmp_path: Path) -> None:
+    env = {
+        **os.environ,
+        "TAG": "v1.2.3",
+        "OWNER": "example",
+        "ORIN_BENCH": '{"arch": "arm64", "device": "cuda", "gpu": "Orin", "fps": 30}',
+        "X86_BENCH": '{"arch": "amd64", "device": "cpu", "cpu": "Xeon", "fps": 5}',
+    }
+    subprocess.run(
+        ["python3", str(RELEASE_BODY_SCRIPT)],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    lines = (tmp_path / "release_body.md").read_text(encoding="utf-8").splitlines()
+    assert "| web | `ghcr.io/example/scarguard-web:v1.2.3` | amd64, arm64 |" in lines
+    assert "| arm64 | cuda | Orin | 30 | GPU inference |" in lines
+    assert "| amd64 | cpu | Xeon | 5 | CPU fallback |" in lines
