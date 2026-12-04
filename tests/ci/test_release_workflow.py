@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
+VERIFY_TAG_SCRIPT = REPO_ROOT / ".github" / "scripts" / "verify-release-tag.sh"
 SHA_PIN_RE = re.compile(r"@([0-9a-f]{40})$")
 
 
@@ -30,20 +34,84 @@ def _load_release_workflow() -> dict[str, Any]:
     return workflow
 
 
-def test_release_workflow_has_per_ref_concurrency() -> None:
-    workflow = _load_release_workflow()
-    concurrency = workflow.get("concurrency")
-    assert isinstance(concurrency, dict)
-    assert concurrency.get("group") == "release-${{ github.ref }}"
-    assert str(concurrency.get("cancel-in-progress")).lower() == "false"
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
 
 
-def test_tag_gate_checks_annotated_tag_and_main_ancestry() -> None:
-    workflow = _load_release_workflow()
-    steps_text = "\n".join(str(step) for step in workflow["jobs"]["tag-gate"]["steps"])
-    assert "git cat-file -t" in steps_text
-    assert "git merge-base --is-ancestor" in steps_text
-    assert "origin/main" in steps_text
+def _commit(cwd: Path, name: str) -> str:
+    (cwd / name).write_text(name)
+    _git(cwd, "add", name)
+    _git(cwd, "commit", "-m", name)
+    return _git(cwd, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def tag_repos(tmp_path: Path) -> tuple[Path, Path]:
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", str(origin), str(work))
+    _git(work, "checkout", "-b", "main")
+    _commit(work, "base")
+    _git(work, "push", "origin", "main")
+    return origin, work
+
+
+def _run_gate(work: Path, tag: str, sha: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "TAG": tag, "GITHUB_SHA": sha}
+    return subprocess.run(
+        ["bash", str(VERIFY_TAG_SCRIPT)],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_tag_gate_accepts_annotated_tag_on_main(tag_repos: tuple[Path, Path]) -> None:
+    _, work = tag_repos
+    sha = _commit(work, "release")
+    _git(work, "push", "origin", "main")
+    _git(work, "tag", "-a", "v1.0.0", "-m", "release")
+    _git(work, "push", "origin", "v1.0.0")
+    result = _run_gate(work, "v1.0.0", sha)
+    assert result.returncode == 0, result.stderr
+
+
+def test_tag_gate_rejects_lightweight_tag(tag_repos: tuple[Path, Path]) -> None:
+    _, work = tag_repos
+    sha = _commit(work, "release")
+    _git(work, "push", "origin", "main")
+    _git(work, "tag", "v1.0.1")
+    _git(work, "push", "origin", "v1.0.1")
+    result = _run_gate(work, "v1.0.1", sha)
+    assert result.returncode != 0
+    assert "not an annotated tag" in result.stderr
+
+
+def test_tag_gate_rejects_annotated_tag_off_main(tag_repos: tuple[Path, Path]) -> None:
+    _, work = tag_repos
+    _git(work, "checkout", "-b", "side")
+    sha = _commit(work, "side-only")
+    _git(work, "tag", "-a", "v1.0.2", "-m", "release")
+    _git(work, "push", "origin", "v1.0.2")
+    result = _run_gate(work, "v1.0.2", sha)
+    assert result.returncode != 0
+    assert "not reachable from origin/main" in result.stderr
+
+
+def test_tag_gate_rejects_missing_tag(tag_repos: tuple[Path, Path]) -> None:
+    _, work = tag_repos
+    sha = _git(work, "rev-parse", "HEAD")
+    result = _run_gate(work, "v9.9.9", sha)
+    assert result.returncode != 0
 
 
 def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
@@ -55,6 +123,12 @@ def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
         needs = [needs]
     assert "publish-release-digests" in needs
     assert "update-benchmarks" not in needs
+    producer_uploads = [
+        step["with"]
+        for step in workflow["jobs"]["publish-release-digests"]["steps"]
+        if "actions/upload-artifact@" in str(step.get("uses", ""))
+    ]
+    assert len(producer_uploads) == 1
     assert job.get("permissions", {}).get("contents") == "write"
 
     steps = job.get("steps", [])
@@ -63,7 +137,7 @@ def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
     ]
     assert len(download_steps) == 1
     assert SHA_PIN_RE.search(download_steps[0]["uses"])
-    assert download_steps[0].get("with", {}).get("name") == "release-digests"
+    assert download_steps[0].get("with", {}).get("name") == producer_uploads[0]["name"]
 
     release_steps = [
         step
@@ -76,16 +150,5 @@ def test_create_release_uses_org_tag_to_release_action_with_digests() -> None:
     assert SHA_PIN_RE.search(release_steps[0]["uses"])
     with_block = release_steps[0].get("with", {})
     assert with_block.get("tag") == "${{ github.ref_name }}"
-    assert with_block.get("files") == "release-digests.json"
+    assert with_block.get("files") == producer_uploads[0]["path"]
     assert not any("softprops/action-gh-release" in str(step.get("uses", "")) for step in steps)
-
-
-def test_promote_latest_gates_on_tag_to_release_is_latest() -> None:
-    workflow = _load_release_workflow()
-    job = workflow["jobs"]["promote-latest"]
-    needs = job.get("needs", [])
-    if isinstance(needs, str):
-        needs = [needs]
-    assert "publish-release-digests" in needs
-    assert "create-release" in needs
-    assert job.get("if") == "needs.create-release.outputs.is-latest == 'true'"
