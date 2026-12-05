@@ -46,7 +46,8 @@ docker compose pull && docker compose up -d
 ## Benchmarks
 
 | Arch | Device | Hardware | FPS | Notes |
-|------|--------|----------|-----|-------|""")
+|------|--------|----------|-----|-------|
+""")
 
 for label, raw in [("Orin", orin_bench), ("x86", x86_bench)]:
     if not raw or raw == "null":
@@ -58,9 +59,9 @@ for label, raw in [("Orin", orin_bench), ("x86", x86_bench)]:
     device = d.get("device", "unknown")
     hw = d.get("gpu") if device == "cuda" else d.get("cpu", "unknown")
     notes = "GPU inference" if device == "cuda" else "CPU fallback"
-    lines += f"| {d.get('arch', '?')} | {device} | {hw} | {d.get('fps', '?')} | {notes} |"
+    lines += f"| {d.get('arch', '?')} | {device} | {hw} | {d.get('fps', '?')} | {notes} |\n"
 
-lines += "\n\nSee [BENCHMARKS.md](BENCHMARKS.md) for full benchmark history.\n"
+lines += "\nSee [BENCHMARKS.md](BENCHMARKS.md) for full benchmark history.\n"
 
 with open("release_body.md", "w") as f:
     f.write(lines)

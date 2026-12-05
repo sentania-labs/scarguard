@@ -37,19 +37,9 @@ jobs:
           fetch-tags: true
           fetch-depth: 0
       - name: Verify tag is annotated
-        run: |
-          TAG="${{ github.ref_name }}"
-          # actions/checkout's last step re-fetches the triggering tag as
-          # "+<commit sha>:refs/tags/$TAG", overwriting the annotated tag ref
-          # with a bare commit. Re-fetch the real tag object before checking it.
-          git fetch --no-tags --force origin "refs/tags/$TAG:refs/tags/$TAG" \
-            || { echo "FAIL: could not fetch $TAG from origin" >&2; exit 1; }
-          TYPE=$(git cat-file -t "$TAG" 2>/dev/null) || { echo "FAIL: $TAG does not exist" >&2; exit 1; }
-          if [ "$TYPE" != "tag" ]; then
-            echo "FAIL: $TAG is $TYPE, not an annotated tag" >&2
-            exit 1
-          fi
-          echo "Tag $TAG is annotated ($TYPE) - provenance OK"
+        run: .github/scripts/verify-release-tag.sh
+        env:
+          TAG: ${{ github.ref_name }}
 
   build-gate:
     name: Build workflow gate
@@ -686,12 +676,23 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [update-benchmarks, publish-release-digests]
+    needs: [release-detector, release-detector-x86, publish-release-digests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+      - name: Download release digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: release-digests
+      - name: Create Release
+        id: release
+        uses: sentania-labs/.github/.github/actions/tag-to-release@59c808586db0cf6ab005d0379bd587600062542b  # v1
+        with:
+          tag: ${{ github.ref_name }}
+          files: release-digests.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Build release body
         env:
           TAG: ${{ github.ref_name }}
@@ -699,11 +700,10 @@ jobs:
           ORIN_BENCH: ${{ needs.release-detector.outputs.benchmark_json }}
           X86_BENCH: ${{ needs.release-detector-x86.outputs.benchmark_json }}
         run: python3 .github/scripts/build-release-body.py
-      - name: Create Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
-        with:
-          generate_release_notes: true
-          body_path: release_body.md
+      - name: Apply release body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --notes-file release_body.md
 
   promote-latest:
     name: Promote latest tags

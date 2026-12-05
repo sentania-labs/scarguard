@@ -397,8 +397,11 @@ Tag push (release.yml)
   │   └── Build + push detector to ghcr.io + GPU benchmark
   │
   └── Post-release (ubuntu-latest):
+      ├── Publish release-digests.json artifact
       ├── Append benchmarks to BENCHMARKS.md (auto-PR)
-      └── Create GitHub Release with image table
+      ├── Create GitHub Release via sentania-labs/.github tag-to-release (attaches release-digests.json),
+      │   then replace its notes with the image table, upgrade steps, and benchmarks
+      └── Promote :latest tags
 
 cleanup.yml
   └── Retired: PR-visible hosted-only skipped job; no schedule,
