@@ -1,7 +1,7 @@
-fastapi==0.165.2
-uvicorn[standard]==0.55.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 pydantic==2.14.4
-pyyaml==6.0.4
-redis==8.2.0
+pyyaml==6.0.5
+redis==8.2.1
 cryptography==51.0.1
-python-multipart==0.0.34
+python-multipart==0.0.37
