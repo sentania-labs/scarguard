@@ -1,5 +1,5 @@
-redis==8.2.0
-pyyaml==6.0.4
+redis==8.2.1
+pyyaml==6.0.5
 pydantic==2.14.4
-tinytuya==1.21.2
+tinytuya==1.22.0
 cryptography==51.0.1
